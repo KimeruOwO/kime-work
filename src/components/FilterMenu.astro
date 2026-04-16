@@ -21,7 +21,7 @@ const {
 } = Astro.props;
 ---
 
-<filter-menu-ctrl class="filter-group" data-group={groupName}>
+<filter-menu-ctrl class="filter-group" data-group={groupName} id={`filter-${groupName}`}>
     <div class="filter-group__label">
         <span>{title}</span>
         <FilterIcon
