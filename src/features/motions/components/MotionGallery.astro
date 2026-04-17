@@ -3,7 +3,6 @@ import type { Page } from "astro";
 import type { Video } from "../../../lib/hygraph";
 import SectionHeader from "../../../components/SectionHeader.astro";
 import FilterMenu from "../../../components/FilterMenu.astro";
-import Pagination from "../../../components/Pagination.astro";
 import MotionCard from "./MotionCard.astro";
 
 interface Props {
@@ -140,11 +139,13 @@ const { page } = Astro.props;
           </div>
         </div>
 
-        <Pagination
-          page={page}
-          baseUrl="/work/motions"
-          targetId="works-gallery"
-        />
+        <!-- Client-Side Pagination (rendered dynamically by JS) -->
+        <nav
+          class="kime-pagination"
+          role="navigation"
+          aria-label="Pagination"
+          id="motion-pagination"
+        ></nav>
       </div>
     </section>
   </motion-gallery-manager>
@@ -160,6 +161,8 @@ const { page } = Astro.props;
     }
     private _currentCat = "all";
     private _currentVis = "all";
+    private _currentPage = 1;
+    private readonly _pageSize = 12;
 
     private _resizeHandler = () => {
       requestAnimationFrame(() => {
@@ -260,10 +263,100 @@ const { page } = Astro.props;
       });
     }
 
+    // =============================================
+    //  CLIENT-SIDE PAGINATION ENGINE
+    // =============================================
+
+    /** Returns only cards that pass both category + visibility filters */
+    private _getFilteredCards(): HTMLElement[] {
+      return Array.from(this._cards).filter((card) => {
+        const matchCat =
+          this._currentCat === "all" ||
+          card.dataset.category === this._currentCat;
+        const matchVis =
+          this._currentVis === "all" ||
+          card.dataset.visibility === this._currentVis;
+        return matchCat && matchVis;
+      });
+    }
+
+    /** Core render: apply filter + pagination, then update themes */
+    private _applyVisibility() {
+      const allCards = Array.from(this._cards);
+      const filtered = this._getFilteredCards();
+      const totalPages = Math.max(
+        1,
+        Math.ceil(filtered.length / this._pageSize),
+      );
+      if (this._currentPage > totalPages) this._currentPage = totalPages;
+
+      const start = (this._currentPage - 1) * this._pageSize;
+      const pageSet = new Set(filtered.slice(start, start + this._pageSize));
+
+      allCards.forEach((card) => {
+        card.hidden = !pageSet.has(card);
+      });
+
+      this._renderPagination(totalPages);
+      this.updateCardThemes();
+    }
+
+    /** Dynamically generates pagination UI matching Pagination.astro design */
+    private _renderPagination(totalPages: number) {
+      const container = this.querySelector<HTMLElement>("#motion-pagination");
+      if (!container) return;
+
+      // Sliding window algorithm (mirrors Pagination.astro)
+      const MAX_VISIBLE = 5;
+      let ws = Math.max(
+        1,
+        this._currentPage - Math.floor(MAX_VISIBLE / 2),
+      );
+      let we = ws + MAX_VISIBLE - 1;
+      if (we > totalPages) {
+        we = totalPages;
+        ws = Math.max(1, we - MAX_VISIBLE + 1);
+      }
+
+      const prevPage =
+        this._currentPage > 1 ? this._currentPage - 1 : totalPages;
+      const nextPage =
+        this._currentPage < totalPages ? this._currentPage + 1 : 1;
+
+      let html = `<button class="page-nav-btn prev-btn" data-page="${prevPage}" aria-label="Previous page">PREVIOUS</button>`;
+      html += `<ul class="page-numbers">`;
+      for (let p = ws; p <= we; p++) {
+        const active = p === this._currentPage;
+        html += `<li><button class="page-link${active ? " is-active" : ""}" data-page="${p}" ${active ? 'aria-current="page"' : ""} aria-label="Page ${p}">${p}</button></li>`;
+      }
+      html += `</ul>`;
+      html += `<button class="page-nav-btn next-btn" data-page="${nextPage}" aria-label="Next page">NEXT</button>`;
+
+      container.innerHTML = html;
+    }
+
+    /** Handle page button clicks with FLIP + smooth scroll */
+    private _handlePaginationClick(btn: HTMLElement) {
+      const page = parseInt(btn.dataset.page || "1", 10);
+      if (page === this._currentPage || isNaN(page)) return;
+      this._currentPage = page;
+
+      const gallery = this.querySelector("#works-gallery");
+      if (gallery)
+        gallery.scrollIntoView({ behavior: "smooth", block: "start" });
+
+      this.performFLIP(() => this._applyVisibility());
+    }
+
+    // =============================================
+    //  LIFECYCLE
+    // =============================================
+
     connectedCallback() {
       const grid = this.querySelector<HTMLElement>("#motions-grid-container");
       const sidebarBtns = this.querySelectorAll<HTMLButtonElement>(".s-btn");
 
+      // Restore grid column preference
       const savedCols = localStorage.getItem("kime-motions-cols");
       if (savedCols && grid) {
         grid.dataset.gridCols = savedCols;
@@ -275,7 +368,8 @@ const { page } = Astro.props;
         });
       }
 
-      this.updateCardThemes();
+      // Initial render: apply pagination to show first page
+      this._applyVisibility();
 
       window.addEventListener("resize", this._resizeHandler);
       this._resizeHandler();
@@ -283,6 +377,7 @@ const { page } = Astro.props;
       this.addEventListener("filter-changed", this);
       this.addEventListener("click", this);
 
+      // Restore pending sidebar filter state from cross-page navigation
       const pendingSidebar = localStorage.getItem("kime-sidebar-pending");
       if (pendingSidebar) {
         localStorage.removeItem("kime-sidebar-pending");
@@ -324,10 +419,20 @@ const { page } = Astro.props;
         this._handleFilterChange(e as CustomEvent);
       } else if (e.type === "click") {
         const target = e.target as HTMLElement;
-        const btn = target.closest<HTMLButtonElement>(".s-btn");
-        if (btn) this._handleSidebarClick(btn);
+        const sidebarBtn = target.closest<HTMLButtonElement>(".s-btn");
+        if (sidebarBtn) {
+          this._handleSidebarClick(sidebarBtn);
+          return;
+        }
+        // Pagination button delegation
+        const pageBtn = target.closest<HTMLElement>("[data-page]");
+        if (pageBtn) this._handlePaginationClick(pageBtn);
       }
     }
+
+    // =============================================
+    //  SIDEBAR
+    // =============================================
 
     private _updateSidebarTracker(btn: HTMLElement) {
       const group = btn.closest(".sidebar-group") as HTMLElement;
@@ -382,13 +487,15 @@ const { page } = Astro.props;
       }
     }
 
+    // =============================================
+    //  FILTER
+    // =============================================
+
     private _handleFilterChange(e: CustomEvent) {
-      const cards = this._cards;
-      if (cards.length === 0) return;
+      if (this._cards.length === 0) return;
 
       const filterGroup = e.detail.group;
       const filterValue = e.detail.value.toLowerCase();
-      const isRestore = e.detail.isRestore;
 
       if (filterGroup === "sidebar") {
         this._currentVis = filterValue;
@@ -396,46 +503,10 @@ const { page } = Astro.props;
         this._currentCat = filterValue;
       }
 
-      if (!isRestore) {
-        const path = window.location.pathname.replace(/\/$/, "");
-        if (path !== "/work/motions" && path !== "/work/motions/1") {
-          // Persist sidebar filter state across page redirect
-          if (filterGroup === "sidebar") {
-            localStorage.setItem("kime-sidebar-pending", filterValue);
-          }
-          window.location.href = "/work/motions";
-          return;
-        }
-      }
+      // Reset to page 1 on any filter change
+      this._currentPage = 1;
 
-      this.performFLIP(() => {
-        cards.forEach((card) => {
-          const cardCat = card.dataset.category;
-          const cardVis = card.dataset.visibility;
-
-          const matchCat =
-            this._currentCat === "all" || cardCat === this._currentCat;
-          const matchVis =
-            this._currentVis === "all" || cardVis === this._currentVis;
-
-          const shouldHide = !(matchCat && matchVis);
-
-          if (card.hidden !== shouldHide) {
-            card.hidden = shouldHide;
-          }
-        });
-
-        const paginationBlock = document.querySelector(".kime-pagination");
-        if (paginationBlock) {
-          if (this._currentCat === "all" && this._currentVis === "all") {
-            paginationBlock.classList.remove("is-filtered-state");
-          } else {
-            paginationBlock.classList.add("is-filtered-state");
-          }
-        }
-
-        this.updateCardThemes();
-      });
+      this.performFLIP(() => this._applyVisibility());
     }
   }
 
@@ -445,17 +516,6 @@ const { page } = Astro.props;
 </script>
 
 <style>
-  :global(
-    .kime-pagination.is-filtered-state .page-numbers li:nth-child(n + 2)
-  ) {
-    display: none;
-  }
-  :global(.kime-pagination.is-filtered-state .prev-btn),
-  :global(.kime-pagination.is-filtered-state .next-btn) {
-    pointer-events: none;
-    opacity: 0.3;
-  }
-
   .works-content {
     padding-top: var(--spacing-8);
   }
@@ -562,7 +622,7 @@ const { page } = Astro.props;
       writing-mode: vertical-rl;
       transform: rotate(180deg);
       font-size: clamp(16px, 1.5vw, 22px);
-      font-weight: 900;
+      font-weight: 899;
       letter-spacing: 3px;
       color: #b0b0b0;
       text-transform: uppercase;
@@ -649,10 +709,13 @@ const { page } = Astro.props;
     }
   }
 
-  @media (min-width: 1536px) {
+  @media (min-width: 1024px) {
     .motions-wrapper {
-      max-width: 1800px;
+      max-width: 90%;
     }
+  }
+
+  @media (min-width: 1536px) {
     .motions-grid[data-grid-cols="default"],
     .motions-grid[data-grid-cols="4"] {
       grid-template-columns: repeat(4, 1fr);
@@ -663,6 +726,143 @@ const { page } = Astro.props;
       height: 34px;
       align-items: center;
       gap: var(--spacing-3);
+    }
+  }
+
+  /* ==============================================
+     CLIENT-SIDE PAGINATION (DYNAMIC)
+     Mirrors Pagination.astro visual design
+     ============================================== */
+  :global(#motion-pagination) {
+    --cell: 30px;
+    --checker-w: calc(var(--cell) * 1.5);
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    margin-top: clamp(var(--spacing-8), 6vw, var(--spacing-12));
+    width: 100%;
+  }
+  :global(#motion-pagination:empty) {
+    display: none;
+  }
+  :global(#motion-pagination .page-nav-btn) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: calc(var(--cell) * 1.5);
+    color: var(--text-inverse);
+    font-weight: 899;
+    font-size: clamp(var(--text-base), 2vw, var(--text-lg));
+    font-family: inherit;
+    line-height: 1;
+    text-decoration: none;
+    background-color: transparent;
+    border: none;
+    cursor: pointer;
+    transition:
+      opacity 0.2s ease,
+      transform 0.2s ease;
+    background-image:
+      linear-gradient(var(--color-primary), var(--color-primary)),
+      repeating-conic-gradient(
+        var(--color-primary) 0 90deg,
+        transparent 0 180deg
+      );
+    background-size:
+      calc(100% - var(--checker-w) + 1px) 100%,
+      var(--cell) var(--cell);
+    background-repeat: no-repeat, repeat;
+  }
+  :global(#motion-pagination .page-nav-btn:hover) {
+    transform: translateY(-2px);
+  }
+  :global(#motion-pagination .prev-btn) {
+    padding: 0
+      calc(
+        clamp(var(--spacing-3), 2vw, var(--spacing-36)) + var(--checker-w)
+      )
+      0 clamp(var(--spacing-3), 2vw, var(--spacing-6));
+    background-position:
+      left top,
+      right top;
+    justify-self: start;
+  }
+  :global(#motion-pagination .next-btn) {
+    padding: 0 clamp(var(--spacing-3), 2vw, var(--spacing-6)) 0
+      calc(
+        clamp(var(--spacing-3), 2vw, var(--spacing-36)) + var(--checker-w)
+      );
+    background-position:
+      right top,
+      left top;
+    justify-self: end;
+    background-image:
+      linear-gradient(var(--color-primary), var(--color-primary)),
+      repeating-conic-gradient(
+        transparent 0 90deg,
+        var(--color-primary) 0 180deg
+      );
+  }
+  :global(#motion-pagination .page-numbers) {
+    display: flex;
+    gap: clamp(var(--spacing-2), 2vw, var(--spacing-4));
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+  :global(#motion-pagination .page-link) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: clamp(36px, 8vw, 50px);
+    height: clamp(36px, 8vw, 50px);
+    border: var(--border-width-sm) solid var(--color-primary);
+    border-radius: 50%;
+    color: var(--color-primary);
+    font-weight: 899;
+    font-size: var(--text-base);
+    font-family: inherit;
+    text-decoration: none;
+    background-color: transparent;
+    cursor: pointer;
+    transition:
+      background-color 0.2s ease,
+      color 0.2s ease,
+      border-color 0.2s ease;
+  }
+  :global(#motion-pagination .page-link:hover) {
+    background-color: var(--color-primary-light);
+    color: var(--text-inverse);
+    border-color: var(--color-primary-light);
+  }
+  :global(#motion-pagination .page-link.is-active) {
+    background-color: var(--color-primary);
+    color: var(--text-inverse);
+    cursor: default;
+  }
+
+  /* Responsive mobile pagination */
+  @media (max-width: 639px) {
+    :global(#motion-pagination) {
+      display: flex;
+      --cell: 24px;
+      flex-wrap: wrap;
+      row-gap: clamp(var(--spacing-6), 6vw, var(--spacing-8));
+      justify-content: space-between;
+    }
+    :global(#motion-pagination .page-numbers) {
+      order: -1;
+      width: 100%;
+      justify-content: center;
+    }
+    :global(#motion-pagination .page-nav-btn) {
+      font-size: var(--text-sm);
+    }
+    :global(#motion-pagination .page-link) {
+      width: 32px;
+      height: 32px;
+      font-size: var(--text-sm);
+      border-width: 1px;
     }
   }
 </style>

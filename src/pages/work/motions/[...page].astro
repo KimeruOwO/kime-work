@@ -9,7 +9,7 @@ import type { GetStaticPaths, Page } from "astro";
 
 export const getStaticPaths = (async ({ paginate }) => {
   const videos = await fetchVideos();
-  return paginate(videos, { pageSize: 24 });
+  return paginate(videos, { pageSize: 100 });
 }) satisfies GetStaticPaths;
 
 interface Props {
